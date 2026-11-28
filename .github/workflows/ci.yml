@@ -133,7 +133,7 @@ jobs:
           choco install ninja --version=${{ env.NINJA_VERSION }} -y
 
       - name: Setup Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1
+        uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: ${{ env.VULKAN_SDK_VERSION }}
 
