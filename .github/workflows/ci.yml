@@ -174,7 +174,8 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           set "ROOT=%cd%"
           set "R=%ROOT:\=/%"
-          set "LLVM=%LLVM_PATH%\bin"
+          rem Use forward slashes for CMake paths to avoid escape sequences (e.g. \a = bell)
+          set "LLVM=%LLVM_PATH:\=/%/bin"
           set "BUILD=%R%/build"
           set "FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -flto=thin"
           if "%PGO%"=="true" (
