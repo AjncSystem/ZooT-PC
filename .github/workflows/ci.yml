@@ -183,10 +183,10 @@ jobs:
           )
           cmake -S %R%/src -B %BUILD% -G Ninja ^
             -DCMAKE_BUILD_TYPE=%BUILD_TYPE% ^
-            -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF ^
-            -DENABLE_QT=OFF -DYUZU_CMD=ON ^
-            -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF ^
-            -DYUZU_USE_BUNDLED_SDL3=ON ^
+            -DBUILD_TESTING=OFF -DLICHII_TESTS=OFF ^
+            -DENABLE_QT=OFF -DLICHII_CMD=ON ^
+            -DLICHII_ROOM=OFF -DLICHII_ROOM_STANDALONE=OFF ^
+            -DLICHII_USE_BUNDLED_SDL3=ON ^
             -DENABLE_UPDATE_CHECKER=OFF -DENABLE_WEB_SERVICE=OFF ^
             -DUSE_DISCORD_PRESENCE=OFF ^
             -DLICHII_BUILD_TAG=zoot-ci -DLICHII_BUILD_PLATFORM=windows-x86_64-zoot ^
@@ -203,7 +203,7 @@ jobs:
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake --build . --target yuzu-cmd --parallel 20
+          cmake --build . --target lichii-cmd --parallel 20
 
       - name: Verify build artifacts
         shell: pwsh
