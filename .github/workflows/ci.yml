@@ -24,7 +24,7 @@ env:
   # CMake version
   CMAKE_VERSION: '4.0.3'
   # Ninja version
-  NINJA_VERSION: '1.12.1'
+  NINJA_VERSION: '1.13.2'
   # Qt version (if ever re-enabled)
   QT_VERSION: '6.8.3'
   # Python for launcher build
@@ -131,7 +131,8 @@ jobs:
 
       - name: Setup Ninja
         run: |
-          choco install ninja --version=${{ env.NINJA_VERSION }} -y
+          choco install ninja --version=${{ env.NINJA_VERSION }} --allow-downgrade -y
+          ninja --version
 
       - name: Setup Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
