@@ -169,7 +169,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         shell: cmd
         env:
-          LLVM_PATH: ${{ runner.temp }}/llvm
+          LLVM_PATH: ${{ runner.temp }}\llvm
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           set "ROOT=%cd%"
