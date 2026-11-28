@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Code signing configuration for ZooT-PC
+# This file documents the code signing setup for Windows executables
+
+# To enable code signing, you need:
+# 1. A valid code signing certificate (EV certificate recommended for SmartScreen reputation)
+# 2. The certificate installed in the Windows certificate store or as a .pfx file
+# 3. SignTool.exe from Windows SDK (included with Visual Studio)
+
+# Configuration options:
+signing:
+  # Enable/disable code signing
+  enabled: false
+
+  # Certificate configuration
+  certificate:
+    # Store location: 'store' (Windows cert store) or 'file' (.pfx file)
+    type: 'store'
+
+    # For store type: certificate thumbprint (SHA1)
+    thumbprint: ''
+
+    # For file type: path to .pfx file
+    pfx_path: ''
+    pfx_password: ''  # Set via environment variable SIGNING_PFX_PASSWORD
+
+  # Timestamp server (RFC 3161)
+  # Microsoft's timestamp server: http://timestamp.digicert.com
+  # Or use your CA's timestamp server
+  timestamp_server: 'http://timestamp.digicert.com'
+
+  # Hash algorithm for signing (sha256 recommended)
+  hash_algorithm: 'sha256'
+
+  # Files to sign (relative to package root)
+  files_to_sign:
+    - 'ZooT.exe'
+    - 'eden-cli.exe'
+
+  # SignTool options
+  signtool_options:
+    - '/fd'  # File digest algorithm
+    - 'sha256'
+    - '/tr'  # Timestamp server
+    - '{timestamp_server}'
+    - '/td'  # Timestamp digest algorithm
+    - 'sha256'
+    - '/v'   # Verbose output
+
+# GitHub Actions secrets needed for CI/CD signing:
+# - SIGNING_CERTIFICATE_BASE64: Base64 encoded .pfx certificate
+# - SIGNING_CERTIFICATE_PASSWORD: Password for the .pfx file
+# - SIGNING_TIMESTAMP_SERVER: (optional) Custom timestamp server URL
+
+# Local development signing script (PowerShell):
+# .\sign_package.ps1 -CertificateThumbprint "THUMBPRINT" -PackagePath "dist\ZooT-PC-v1.01.zip"
+
+# To set up code signing:
+# 1. Obtain an EV code signing certificate from a trusted CA (DigiCert, Sectigo, GlobalSign, etc.)
+# 2. Install the certificate in the Windows certificate store (Current User > Personal > Certificates)
+# 3. Note the certificate thumbprint (SHA1)
+# 4. Update this config with the thumbprint
+# 5. For CI/CD: export the certificate as .pfx, base64 encode it, and add as GitHub secret
+# 6. Test signing locally with: signtool sign /sha1 THUMBPRINT /tr http://timestamp.digicert.com /td sha256 /fd sha256 /v ZooT.exe

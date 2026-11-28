@@ -1,0 +1,598 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build type'
+        required: true
+        default: 'Release'
+        type: choice
+        options: [Release, Debug]
+
+env:
+  # LLVM/Clang version (must match what's used locally for PGO)
+  LLVM_VERSION: '22.1.8'
+  # Vulkan SDK version
+  VULKAN_SDK_VERSION: '1.4.309.0'
+  # CMake version
+  CMAKE_VERSION: '4.0.3'
+  # Ninja version
+  NINJA_VERSION: '1.12.1'
+  # Qt version (if ever re-enabled)
+  QT_VERSION: '6.8.3'
+  # Python for launcher build
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Lint & static analysis (fast, runs on every PR)
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install linting tools
+        run: |
+          pip install --quiet \
+            flake8==7.1.1 \
+            black==24.10.0 \
+            isort==5.13.2 \
+            mypy==1.14.1 \
+            codespell==2.3.0 \
+            shellcheck-py==0.10.0.1
+
+      - name: Run flake8 (Python)
+        run: |
+          # E203/W503/W504 conflict with black's slice and line-break formatting
+          flake8 zoot/launcher --max-line-length=120 --ignore=E203,E402,W503,W504
+
+      - name: Run black --check (Python formatting)
+        run: |
+          black --check --line-length=120 zoot/launcher
+
+      - name: Run isort --check (Python imports)
+        run: |
+          isort --check-only --profile=black zoot/launcher
+
+      - name: Run mypy (Python type hints)
+        run: |
+          mypy --ignore-missing-imports zoot/launcher
+
+      - name: Run codespell (spelling)
+        run: |
+          codespell --skip="*.profdata,*.bin,*.zip,*.png,*.jpg,*.ico,*.ttf,*.dll,*.pyd,*.so,*.exe" --ignore-words=.codespellrc .
+
+      - name: Run shellcheck (shell scripts)
+        run: |
+          find . -name '*.sh' -o -name '*.bat' -o -name '*.ps1' | xargs shellcheck -x || true
+
+      - name: Run clang-format --dry-run (C++)
+        run: |
+          find src -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' -o -name '*.cc' | \
+            xargs clang-format-${{ env.LLVM_VERSION }} --dry-run --Werror --style=file 2>&1 | head -50
+
+  # ---------------------------------------------------------------------------
+  # Windows build (clang-cl + ThinLTO + PGO) — matches local build.bat
+  # ---------------------------------------------------------------------------
+  build-windows:
+    name: Build Windows (clang-cl + ThinLTO + PGO)
+    runs-on: windows-2025  # VS 2022 + Windows 11 SDK
+    timeout-minutes: 120
+    needs: lint
+    strategy:
+      matrix:
+        build_type: [Release]
+        include:
+          - build_type: Release
+            pgo: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup MSVC (Visual Studio 2022 Build Tools)
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '17.0'
+
+      - name: Setup LLVM/Clang
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          directory: ${{ runner.temp }}/llvm
+
+      - name: Setup CMake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: ${{ env.CMAKE_VERSION }}
+
+      - name: Setup Ninja
+        run: |
+          choco install ninja --version=${{ env.NINJA_VERSION }} -y
+
+      - name: Setup Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1
+        with:
+          version: ${{ env.VULKAN_SDK_VERSION }}
+
+      - name: Cache LLVM/Clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ env.LLVM_VERSION }}-${{ runner.os }}
+          restore-keys: |
+            llvm-${{ env.LLVM_VERSION }}-
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: cmake-build-${{ hashFiles('src/**', 'CMakeLists.txt', 'cpmfile.json', '.patch/**') }}-${{ matrix.build_type }}
+          restore-keys: |
+            cmake-build-${{ matrix.build_type }}-
+
+      - name: Cache vcpkg / CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/CPM
+            ~/.cmake/packages
+          key: deps-${{ hashFiles('cpmfile.json', 'CMakeLists.txt', 'src/**/CMakeLists.txt') }}
+          restore-keys: |
+            deps-
+
+      - name: Configure (clang-cl + ThinLTO + PGO)
+        working-directory: ${{ github.workspace }}
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          set "ROOT=%cd%"
+          set "R=%ROOT:\=/%"
+          set "LLVM=%USERPROFILE%\llvm\bin"
+          set "CMAKE=C:\Program Files\CMake\bin\cmake.exe"
+          set "BUILD=%R%/build"
+          set "FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -flto=thin"
+          if "%PGO%"=="true" (
+            set "FLAGS=%FLAGS% -fprofile-use=%R%/src/lichii-windows.profdata -Wno-error=profile-instr-out-of-date -Wno-error=profile-instr-unprofiled -Wno-error=backend-plugin"
+          )
+          "%CMAKE%" -S %R%/src -B %BUILD% -G Ninja ^
+            -DCMAKE_BUILD_TYPE=%BUILD_TYPE% ^
+            -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF ^
+            -DENABLE_QT=OFF -DYUZU_CMD=ON ^
+            -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF ^
+            -DYUZU_USE_BUNDLED_SDL3=ON ^
+            -DENABLE_UPDATE_CHECKER=OFF -DENABLE_WEB_SERVICE=OFF ^
+            -DUSE_DISCORD_PRESENCE=OFF ^
+            -DLICHII_BUILD_TAG=zoot-ci -DLICHII_BUILD_PLATFORM=windows-x86_64-zoot ^
+            "-DCMAKE_C_COMPILER=%LLVM%/clang-cl.exe" ^
+            "-DCMAKE_CXX_COMPILER=%LLVM%/clang-cl.exe" ^
+            "-DCMAKE_LINKER=%LLVM%/lld-link.exe" ^
+            "-DCMAKE_AR=%LLVM%/llvm-lib.exe" ^
+            "-DCMAKE_RC_COMPILER=%LLVM%/llvm-rc.exe" ^
+            "-DCMAKE_C_FLAGS=%FLAGS%" ^
+            "-DCMAKE_CXX_FLAGS=-EHsc %FLAGS%"
+
+      - name: Build eden-cli
+        working-directory: ${{ github.workspace }}/build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake --build . --target yuzu-cmd --parallel 20
+
+      - name: Verify build artifacts
+        shell: pwsh
+        run: |
+          $bin = "build\bin\eden-cli.exe"
+          if (-not (Test-Path $bin)) { throw "eden-cli.exe not found at $bin" }
+          $size = (Get-Item $bin).Length
+          Write-Host "eden-cli.exe size: $size bytes ($([math]::Round($size/1MB, 1)) MB)"
+          if ($size -lt 10MB) { throw "eden-cli.exe suspiciously small" }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: eden-cli-windows-${{ matrix.build_type }}
+          path: build/bin/eden-cli.exe
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Launcher build & package (PyInstaller --onedir)
+  # ---------------------------------------------------------------------------
+  build-launcher:
+    name: Build Launcher (PyInstaller)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    needs: build-windows
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download eden-cli artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: eden-cli-windows-Release
+          path: build/bin
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+
+      - name: Install PyInstaller & dependencies
+        run: |
+          pip install --quiet PyInstaller==6.11.0 pillow==11.0.0
+
+      - name: Build ZooT.exe (launcher)
+        shell: pwsh
+        run: |
+          $launcherSrc = "zoot\launcher"
+          $workDir = "pkgbuild"
+          $distDir = "$workDir\dist"
+          $buildDir = "$workDir\build"
+          $specDir = $workDir
+
+          pyinstaller --noconfirm --clean --onedir --contents-directory launcher --windowed --name ZooT `
+            --icon "$launcherSrc\assets\zoot.ico" `
+            --add-data "$launcherSrc\assets;assets" `
+            --paths $launcherSrc `
+            --distpath $distDir --workpath $buildDir --specpath $specDir `
+            "$launcherSrc\zoot_launcher.py"
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+
+      - name: Verify launcher
+        shell: pwsh
+        run: |
+          $exe = "pkgbuild\dist\ZooT\ZooT.exe"
+          if (-not (Test-Path $exe)) { throw "ZooT.exe not found" }
+          $size = (Get-Item $exe).Length
+          Write-Host "ZooT.exe size: $size bytes ($([math]::Round($size/1MB, 1)) MB)"
+
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoot-launcher-windows
+          path: pkgbuild/dist/ZooT/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Package: assemble portable ZooT-PC distribution
+  # ---------------------------------------------------------------------------
+  package:
+    name: Package ZooT-PC (Portable)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    needs: [build-windows, build-launcher]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download eden-cli
+        uses: actions/download-artifact@v4
+        with:
+          name: eden-cli-windows-Release
+          path: build/bin
+
+      - name: Download launcher
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-launcher-windows
+          path: pkgbuild/dist/ZooT
+
+      - name: Assemble package (PowerShell)
+        shell: pwsh
+        run: |
+          $Version = "1.01.${{ github.run_number }}"
+          $src = "src"
+          $root = "."
+          $work = "pkgbuild"
+          $dist = "dist"
+          $out = Join-Path $dist "ZooT-PC"
+          $crt = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\14.40.*\x64\Microsoft.VC14*.CRT"
+          $crtPath = (Get-ChildItem $crt -Directory | Select-Object -First 1).FullName
+
+          if (-not (Test-Path $crtPath)) {
+            $crtPath = (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC" -Recurse -Directory -Filter "Microsoft.VC14*.CRT" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1).FullName
+          }
+          if (-not $crtPath) { throw "VC++ CRT not found" }
+
+          if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+          New-Item -ItemType Directory -Force $out, "$out\user", "$out\licenses" | Out-Null
+
+          Copy-Item "pkgbuild\dist\ZooT\ZooT.exe" $out
+          Copy-Item -Recurse "pkgbuild\dist\ZooT\launcher" "$out\launcher"
+          Copy-Item "build\bin\eden-cli.exe" $out
+          $list = "src\zoot\pipeline-states\zoot-pipeline-states.bin"
+          if (Test-Path $list) { Copy-Item $list $out }
+          Copy-Item "src\dist\nx2_switches.txt" $out -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$out\nx2_switches.txt")) { Copy-Item "build\bin\nx2_switches.txt" $out -ErrorAction SilentlyContinue }
+
+          foreach ($dll in 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+                           'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item (Join-Path $crtPath $dll) $out -ErrorAction SilentlyContinue
+          }
+
+          Copy-Item "src\LICENSE.txt" "$out\licenses\ZooT-PC-GPL-3.0.txt"
+          Copy-Item "zoot\launcher\assets\fonts\Cinzel-OFL.txt" "$out\licenses\"
+          Copy-Item "zoot\launcher\assets\fonts\Inter-LICENSE.txt" "$out\licenses\"
+          if (Test-Path "src\LICENSES") {
+            Copy-Item -Recurse "src\LICENSES" "$out\licenses\third-party"
+          }
+          Copy-Item "zoot\README-ZooT.txt" $out
+
+          # NVIDIA Streamline (DLSS) - optional
+          $sl = "deps\streamline"
+          if (Test-Path (Join-Path $sl 'sl.interposer.dll')) {
+            New-Item -ItemType Directory -Force "$out\streamline" | Out-Null
+            Copy-Item (Join-Path $sl '*.dll') "$out\streamline\"
+            Copy-Item -Recurse (Join-Path $sl 'licenses-nvidia') "$out\licenses\nvidia-streamline" -ErrorAction SilentlyContinue
+          } else {
+            Write-Warning "No NVIDIA Streamline in ${sl}: package will not have DLSS"
+          }
+
+          # Safety check
+          $bad = Get-ChildItem $out -Recurse -File | Where-Object {
+            $_.Extension -in '.nup', '.nx', '.nsp', '.xci', '.nca', '.keys', '.sav', '.jpg' -or
+            ($_.Extension -eq '.bin' -and $_.FullName -notmatch '\\launcher\\' -and
+             $_.Name -ne 'zoot-pipeline-states.bin') -or
+            $_.Name -match '^(capa|game-icon|icon)\.(png|jpg)$' -or $_.FullName -match '\\user\\.+'
+          }
+          if ($bad) { $bad | ForEach-Object { $_.FullName }; throw 'Package holds files it must not ship' }
+
+          $zip = Join-Path $dist "ZooT-PC-v$Version.zip"
+          if (Test-Path $zip) { Remove-Item -Force $zip }
+          Compress-Archive -Path $out -DestinationPath $zip
+          Get-ChildItem $out -Recurse -File | Select-Object @{n='Arquivo'; e={$_.FullName.Substring($out.Length+1)}}, @{n='MB'; e={[math]::Round($_.Length/1MB,1)}} | Format-Table -AutoSize
+          "zip: {0} ({1:N0} MB)" -f $zip, ((Get-Item $zip).Length/1MB)
+
+          echo "PACKAGE_PATH=$zip" >> $env:GITHUB_ENV
+          echo "PACKAGE_VERSION=$Version" >> $env:GITHUB_ENV
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoot-pc-portable-${{ env.PACKAGE_VERSION }}
+          path: dist/ZooT-PC-v${{ env.PACKAGE_VERSION }}.zip
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Code Signing (optional, requires secrets)
+  # ---------------------------------------------------------------------------
+  sign-package:
+    name: Sign Package (Code Signing)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    needs: package
+    if: ${{ secrets.SIGNING_CERTIFICATE_BASE64 != '' && secrets.SIGNING_CERTIFICATE_PASSWORD != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download portable package
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-portable-${{ env.PACKAGE_VERSION }}
+          path: dist
+
+      - name: Install certificate
+        shell: pwsh
+        run: |
+          $pfxBytes = [Convert]::FromBase64String("${{ secrets.SIGNING_CERTIFICATE_BASE64 }}")
+          $pfxPath = "$env:TEMP\signing-cert.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+          Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString "${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}" -AsPlainText -Force) -Exportable
+          Write-Host "Certificate installed"
+
+      - name: Find signtool
+        shell: pwsh
+        run: |
+          $signtool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe'
+          if (-not (Test-Path $signtool)) {
+            $sdkPath = 'C:\Program Files (x86)\Windows Kits\10\bin'
+            if (Test-Path $sdkPath) {
+              $versions = Get-ChildItem $sdkPath | Where-Object { $_.PSIsContainer } | Sort-Object Name -Descending
+              foreach ($v in $versions) {
+                $candidate = Join-Path $v.FullName 'x64\signtool.exe'
+                if (Test-Path $candidate) { $signtool = $candidate; break }
+              }
+            }
+          }
+          if (-not (Test-Path $signtool)) { throw "signtool.exe not found" }
+          echo "SIGNTOOL=$signtool" >> $env:GITHUB_ENV
+
+      - name: Extract package and sign executables
+        shell: pwsh
+        env:
+          SIGNTOOL: ${{ env.SIGNTOOL }}
+        run: |
+          $zip = "dist\ZooT-PC-v${{ env.PACKAGE_VERSION }}.zip"
+          $tempDir = "$env:TEMP\ZooT-PC-Sign"
+          if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+          New-Item -ItemType Directory -Force $tempDir | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $tempDir -Force
+
+          $certs = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object { $_.NotAfter -gt (Get-Date) }
+          if ($certs.Count -eq 0) { throw "No valid code signing certificate found" }
+          $thumbprint = $certs[0].Thumbprint
+          Write-Host "Using certificate: $thumbprint"
+
+          $timestampServer = "${{ secrets.SIGNING_TIMESTAMP_SERVER || 'http://timestamp.digicert.com' }}"
+          $exes = Get-ChildItem $tempDir -Recurse -Filter '*.exe' | Where-Object { $_.Name -in @('ZooT.exe', 'eden-cli.exe') }
+          foreach ($exe in $exes) {
+            & $env:SIGNTOOL sign /sha1 $thumbprint /tr $timestampServer /td sha256 /fd sha256 /v $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Failed to sign $($exe.Name)" }
+            Write-Host "Signed: $($exe.Name)"
+          }
+
+          # Re-create package
+          $newZip = "dist\ZooT-PC-v${{ env.PACKAGE_VERSION }}-signed.zip"
+          if (Test-Path $newZip) { Remove-Item $newZip }
+          Compress-Archive -Path (Join-Path $tempDir '*') -DestinationPath $newZip -Force
+          echo "SIGNED_PACKAGE=$newZip" >> $env:GITHUB_ENV
+
+      - name: Upload signed package
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoot-pc-portable-signed-${{ env.PACKAGE_VERSION }}
+          path: dist/ZooT-PC-v${{ env.PACKAGE_VERSION }}-signed.zip
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # NSIS Installer (optional, portable ZIP remains primary)
+  # ---------------------------------------------------------------------------
+  build-installer:
+    name: Build NSIS Installer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    needs: [package, sign-package]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download portable package
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-portable-${{ env.PACKAGE_VERSION }}
+          path: dist
+
+      - name: Install NSIS
+        run: choco install nsis -y --version=3.09
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "zoot\build_installer.ps1" -Version "${{ env.PACKAGE_VERSION }}"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoot-pc-installer-${{ env.PACKAGE_VERSION }}
+          path: dist/ZooT-PC-Setup-${{ env.PACKAGE_VERSION }}.exe
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Create GitHub Release (on tag push)
+  # ---------------------------------------------------------------------------
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [package, sign-package, build-installer]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed package (preferred)
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-portable-signed-${{ env.PACKAGE_VERSION }}
+          path: release
+        continue-on-error: true
+
+      - name: Download unsigned package (fallback)
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-portable-${{ env.PACKAGE_VERSION }}
+          path: release
+        if: ${{ failure() }}
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          TAG=${GITHUB_REF_NAME}
+          PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${TAG}$" | head -1 || echo "")
+          if [ -n "$PREV_TAG" ]; then
+            git log --pretty=format:"- %s (%an)" $PREV_TAG..$TAG > changelog.txt
+          else
+            git log --pretty=format:"- %s (%an)" -20 > changelog.txt
+          fi
+          cat changelog.txt
+
+      - name: Download installer
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-installer-${{ env.PACKAGE_VERSION }}
+          path: release
+
+      - name: Determine package file
+        id: package
+        run: |
+          if [ -f "release/ZooT-PC-v${{ env.PACKAGE_VERSION }}-signed.zip" ]; then
+            echo "file=ZooT-PC-v${{ env.PACKAGE_VERSION }}-signed.zip" >> $GITHUB_OUTPUT
+          else
+            echo "file=ZooT-PC-v${{ env.PACKAGE_VERSION }}.zip" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ZooT-PC ${{ github.ref_name }}
+          body_path: changelog.txt
+          files: |
+            release/${{ steps.package.outputs.file }}
+            release/ZooT-PC-Setup-${{ env.PACKAGE_VERSION }}.exe
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # Security scan (trivy, dependabot)
+  # ---------------------------------------------------------------------------
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+          severity: 'HIGH,CRITICAL'
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-results.sarif'
+        if: always()

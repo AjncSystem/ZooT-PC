@@ -1,0 +1,51 @@
+# Build outputs
+build/
+pkgbuild/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+*.egg/
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Launcher assets (bundled in build)
+zoot/launcher/assets/
+
+# User data (portable)
+user/
+*.log
+launcher.log
+eden_log.txt
+
+# IDE/Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Signing
+*.pfx
+signing-cert.pfx
+
+# CI artifacts
+*.sarif
+trivy-results.sarif
+
+# Cache
+.cache/
+artcache/
+*.profdata
