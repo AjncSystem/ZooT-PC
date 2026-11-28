@@ -122,6 +122,7 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
           directory: ${{ runner.temp }}/llvm
+          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-${{ env.LLVM_VERSION }}/clang%2Bllvm-${{ env.LLVM_VERSION }}-x86_64-pc-windows-msvc.tar.xz
 
       - name: Setup CMake
         uses: jwlawson/actions-setup-cmake@v2
