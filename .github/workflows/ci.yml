@@ -168,11 +168,13 @@ jobs:
       - name: Configure (clang-cl + ThinLTO + PGO)
         working-directory: ${{ github.workspace }}
         shell: cmd
+        env:
+          LLVM_PATH: ${{ runner.temp }}/llvm
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           set "ROOT=%cd%"
           set "R=%ROOT:\=/%"
-          set "LLVM=%USERPROFILE%\llvm\bin"
+          set "LLVM=%LLVM_PATH%\bin"
           set "CMAKE=C:\Program Files\CMake\bin\cmake.exe"
           set "BUILD=%R%/build"
           set "FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -flto=thin"
