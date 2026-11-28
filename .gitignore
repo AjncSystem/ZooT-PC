@@ -18,8 +18,6 @@ __pycache__/
 *.manifest
 *.spec
 
-# Launcher assets (bundled in build)
-zoot/launcher/assets/
 
 # User data (portable)
 user/
