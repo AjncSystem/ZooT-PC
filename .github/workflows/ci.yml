@@ -79,11 +79,11 @@ jobs:
 
       - name: Run codespell (spelling)
         run: |
-          codespell --skip="*.profdata,*.bin,*.zip,*.png,*.jpg,*.ico,*.ttf,*.dll,*.pyd,*.so,*.exe,src/**" .
+          codespell --skip="*.profdata,*.bin,*.zip,*.png,*.jpg,*.ico,*.ttf,*.dll,*.pyd,*.so,*.exe" zoot/ .github/ CONTRIBUTING.md CHANGELOG.md README.md
 
       - name: Run shellcheck (shell scripts)
         run: |
-          find . -name '*.sh' -o -name '*.bat' -o -name '*.ps1' | xargs shellcheck -x || true
+          find zoot .github -name '*.sh' -print0 | xargs -0r shellcheck -x
 
       - name: Run clang-format --dry-run (C++)
         run: |
@@ -607,12 +607,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ---------------------------------------------------------------------------
-  # Security scan (trivy, dependabot)
+  # Security scan (trivy)
   # ---------------------------------------------------------------------------
   security:
     name: Security Scan
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      security-events: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -627,7 +629,8 @@ jobs:
           severity: 'HIGH,CRITICAL'
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: 'trivy-results.sarif'
         if: always()
+        continue-on-error: true
