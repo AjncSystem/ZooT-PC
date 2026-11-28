@@ -7,7 +7,7 @@ from pathlib import Path
 
 # Known good hashes for Ocarina of Time Switch 2 (Nintendo Switch 2 version)
 # These are example hashes - in practice, these would be populated with actual known good hashes
-KNOWN_GAME_HASHES = {
+KNOWN_GAME_HASHES: dict[str, dict[str, str | int]] = {
     # Format: 'sha256': {'title_id': '0400486024DEC000',
     # 'name': 'The Legend of Zelda: Ocarina of Time (Switch 2)', 'size': 123456789}
     # Users can add their own known good hashes to user/zoot/known_hashes.json

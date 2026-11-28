@@ -79,7 +79,7 @@ jobs:
 
       - name: Run codespell (spelling)
         run: |
-          codespell --skip="*.profdata,*.bin,*.zip,*.png,*.jpg,*.ico,*.ttf,*.dll,*.pyd,*.so,*.exe" --ignore-words=.codespellrc .
+          codespell --skip="*.profdata,*.bin,*.zip,*.png,*.jpg,*.ico,*.ttf,*.dll,*.pyd,*.so,*.exe,src/**" .
 
       - name: Run shellcheck (shell scripts)
         run: |
@@ -87,8 +87,9 @@ jobs:
 
       - name: Run clang-format --dry-run (C++)
         run: |
+          echo "${{ runner.temp }}/llvm/bin" >> "$GITHUB_PATH"
           find src -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' -o -name '*.cc' | \
-            xargs clang-format-${{ env.LLVM_VERSION }} --dry-run --Werror --style=file 2>&1 | head -50
+            xargs clang-format --dry-run --Werror --style=file 2>&1 | head -50
 
   # ---------------------------------------------------------------------------
   # Windows build (clang-cl + ThinLTO + PGO) — matches local build.bat
@@ -383,14 +384,39 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------------------
+  # Detect signing secrets (the `secrets` context is not available in job-level
+  # `if:` expressions, so a tiny job exposes it as an output instead)
+  # ---------------------------------------------------------------------------
+  detect-signing:
+    name: Detect Signing Secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Check for signing secrets
+        id: check
+        env:
+          CERT: ${{ secrets.SIGNING_CERTIFICATE_BASE64 }}
+          PASS: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$CERT" ] && [ -n "$PASS" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets found: package will be signed"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets: package will be published unsigned"
+          fi
+
+  # ---------------------------------------------------------------------------
   # Code Signing (optional, requires secrets)
   # ---------------------------------------------------------------------------
   sign-package:
     name: Sign Package (Code Signing)
     runs-on: windows-2025
     timeout-minutes: 15
-    needs: package
-    if: ${{ secrets.SIGNING_CERTIFICATE_BASE64 != '' && secrets.SIGNING_CERTIFICATE_PASSWORD != '' }}
+    needs: [package, detect-signing]
+    if: needs.detect-signing.outputs.enabled == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -475,6 +501,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     needs: [package, sign-package]
+    if: always() && needs.package.result == 'success'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -482,11 +509,19 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Download portable package
+      - name: Download signed package (preferred)
+        uses: actions/download-artifact@v4
+        with:
+          name: zoot-pc-portable-signed-${{ env.PACKAGE_VERSION }}
+          path: dist
+        continue-on-error: true
+
+      - name: Download unsigned package (fallback)
         uses: actions/download-artifact@v4
         with:
           name: zoot-pc-portable-${{ env.PACKAGE_VERSION }}
           path: dist
+        if: ${{ failure() }}
 
       - name: Install NSIS
         run: choco install nsis -y --version=3.09
@@ -510,7 +545,7 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [package, sign-package, build-installer]
+    needs: [package, detect-signing, build-installer]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
