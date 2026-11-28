@@ -96,7 +96,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-windows:
     name: Build Windows (clang-cl + ThinLTO + PGO)
-    runs-on: windows-2025  # VS 2022 + Windows 11 SDK
+    runs-on: windows-2022  # VS 2022 + Windows 11 SDK
     timeout-minutes: 120
     needs: lint
     strategy:
@@ -226,7 +226,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-launcher:
     name: Build Launcher (PyInstaller)
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 30
     needs: build-windows
     steps:
@@ -289,7 +289,7 @@ jobs:
   # ---------------------------------------------------------------------------
   package:
     name: Package ZooT-PC (Portable)
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 30
     needs: [build-windows, build-launcher]
     steps:
@@ -417,7 +417,7 @@ jobs:
   # ---------------------------------------------------------------------------
   sign-package:
     name: Sign Package (Code Signing)
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 15
     needs: [package, detect-signing]
     if: needs.detect-signing.outputs.enabled == 'true'
@@ -502,7 +502,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-installer:
     name: Build NSIS Installer
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 15
     needs: [package, sign-package]
     if: always() && needs.package.result == 'success'
